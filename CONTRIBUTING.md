@@ -15,6 +15,10 @@ We have full documentation on how to get started contributing here:
 - [Kubernetes Contributor Guide](http://git.k8s.io/community/contributors/guide) - Main contributor documentation, or you can just jump directly to the [contributing section](http://git.k8s.io/community/contributors/guide#contributing)
 - [Contributor Cheat Sheet](https://github.com/kubernetes/community/blob/master/contributors/guide/contributor-cheatsheet/README.md) - Common resources for existing developers
 
+## Security
+
+Every code path that assembles BlobFuse mount arguments from user-controlled inline mount options, including future CSI RPCs, must call `ValidateMountArgValues` on the sanitized inline options before serialization for execution or transmission over gRPC to blobfuse-proxy. Ensure that new call sites do not bypass this validation.
+
 ## Mentorship
 
 - [Mentoring Initiatives](https://git.k8s.io/community/mentoring) - We have a diverse set of mentorship programs available that are always looking for volunteers!

@@ -1257,12 +1257,11 @@ func (d *Driver) useDataPlaneAPI(ctx context.Context, volumeID, accountName stri
 	return false
 }
 
-// ValidateMountArgValues checks that no value in the mountOptions slice contains
-// whitespace. Whitespace inside a value would be misinterpreted as a flag
-// separator by the blobfuse-proxy or blobfuse2's own argument parser. This
-// check is a last-resort safety net applied after all other validations
-// (SanitizeMountOptions, ValidateContainerName) and after
-// appendDefaultMountOptions has added driver-controlled defaults.
+// SECURITY INVARIANT: Every code path that assembles BlobFuse mount arguments
+// from user-controlled inline mount options, including future CSI RPCs, must call
+// ValidateMountArgValues on the sanitized inline options before serialization
+// for execution or transmission over gRPC to blobfuse-proxy.
+// New call sites must not bypass this validation.
 func ValidateMountArgValues(mountOptions []string) error {
 	for _, opt := range mountOptions {
 		// Split on the first "=" to isolate the value.
