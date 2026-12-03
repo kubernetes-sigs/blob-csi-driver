@@ -426,6 +426,7 @@ func NewDriver(options *DriverOptions, kubeClient kubernetes.Interface, cloud *s
 		enableGetVolumeStats:                   options.EnableGetVolumeStats,
 		enableVolumeMountGroup:                 options.EnableVolumeMountGroup,
 		appendMountErrorHelpLink:               options.AppendMountErrorHelpLink,
+		appendTimeStampInCacheDir:              options.AppendTimeStampInCacheDir,
 		mountPermissions:                       options.MountPermissions,
 		enableAznfsMount:                       options.EnableAznfsMount,
 		sasTokenExpirationMinutes:              options.SasTokenExpirationMinutes,
