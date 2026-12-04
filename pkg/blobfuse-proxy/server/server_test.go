@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"sigs.k8s.io/blob-csi-driver/pkg/blob"
 	mount_azure_blob "sigs.k8s.io/blob-csi-driver/pkg/blobfuse-proxy/pb"
 )
@@ -164,7 +165,7 @@ func TestAddTelemetryTagToArgs(t *testing.T) {
 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			actualArgs := addTelemetryTagToArgs(tc.args)
+			actualArgs := strings.Join(addTelemetryTagToArgs(strings.Fields(tc.args)), " ")
 			require.Equal(t, tc.expectedArgs, actualArgs)
 		})
 	}
@@ -223,10 +224,8 @@ func TestServerMountAzureBlob_Telemetry(t *testing.T) {
 
 	for i := range testCases {
 		tc := testCases[i]
-
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
 			req := mount_azure_blob.MountAzureBlobRequest{
 				MountArgs: tc.args,
 				AuthEnv:   []string{},
@@ -240,6 +239,125 @@ func TestServerMountAzureBlob_Telemetry(t *testing.T) {
 				require.Error(t, err)
 				require.NotNil(t, res)
 			}
+		})
+	}
+}
+
+func TestServerMountAzureBlobArguments(t *testing.T) {
+	telemetry := "--telemetry=" + telemetryTagPrefix + driverVersion
+	tests := []struct {
+		name    string
+		version BlobfuseVersion
+		request *mount_azure_blob.MountAzureBlobRequest
+		binary  string
+		args    []string
+	}{
+		{
+			name:    "structured v1 preserves whitespace and literal quotes",
+			version: BlobfuseV1,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				Args: []string{"/mnt/target path", "--tmp-path=/mnt/my cache", "--telemetry=app\tteam\none", `--example="literal"`},
+			},
+			binary: "blobfuse",
+			args:   []string{"/mnt/target path", "--tmp-path=/mnt/my cache", "--telemetry=app\tteam\none", `--example="literal"`},
+		},
+		{
+			name:    "structured v2 keeps mount once and updates telemetry in place",
+			version: BlobfuseV1,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				Protocol: blob.Fuse2,
+				Args:     []string{"mount", "/mnt/target path", "-o", "gid=1000", "--telemetry=app team", "--ignore-open-flags=false", "--disable-version-check=false"},
+			},
+			binary: "blobfuse2",
+			args:   []string{"mount", "/mnt/target path", "-o", "gid=1000", telemetry + ",app team", "--ignore-open-flags=false", "--disable-version-check=false"},
+		},
+		{
+			name:    "host default v2 adds mount and does not mistake values for flags",
+			version: BlobfuseV2,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				Protocol: blob.Fuse,
+				Args:     []string{"/mnt/target", "--example=--ignore-open-flags --disable-version-check --telemetry=value"},
+			},
+			binary: "blobfuse2",
+			args:   []string{"mount", "/mnt/target", "--example=--ignore-open-flags --disable-version-check --telemetry=value", "--ignore-open-flags=true", "--disable-version-check=true", telemetry},
+		},
+		{
+			name:    "separate telemetry value retains whitespace",
+			version: BlobfuseV2,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				Args: []string{"/mnt/target", "--telemetry", "app team"},
+			},
+			binary: "blobfuse2",
+			args:   []string{"mount", "/mnt/target", "--telemetry", telemetryTagPrefix + driverVersion + ",app team", "--ignore-open-flags=true", "--disable-version-check=true"},
+		},
+		{
+			name:    "old driver and new v1 proxy",
+			version: BlobfuseV1,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				MountArgs: "/mnt/target\t-o ro  --use-https=true",
+			},
+			binary: "blobfuse",
+			args:   []string{"/mnt/target", "-o", "ro", "--use-https=true"},
+		},
+		{
+			name:    "old driver and new v2 proxy",
+			version: BlobfuseV2,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				MountArgs: "/mnt/target -o allow_other",
+			},
+			binary: "blobfuse2",
+			args:   []string{"mount", "/mnt/target", "-o", "allow_other", "--ignore-open-flags=true", "--disable-version-check=true", telemetry},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var binary string
+			var args []string
+			var command *exec.Cmd
+			originalArgs := append([]string(nil), test.request.GetArgs()...)
+			test.request.AuthEnv = []string{"AZURE_STORAGE_ACCOUNT=test"}
+			server := &MountServer{
+				blobfuseVersion: test.version,
+				exec: func(name string, argv ...string) *exec.Cmd {
+					binary = name
+					args = append([]string(nil), argv...)
+					command = exec.Command("echo", "-n", "mounted")
+					return command
+				},
+			}
+			capabilities, err := server.GetMountCapabilities(context.Background(), &mount_azure_blob.MountCapabilitiesRequest{})
+			require.NoError(t, err)
+			require.True(t, capabilities.GetStructuredArgsSupported())
+			require.Empty(t, binary, "capability negotiation must not invoke BlobFuse")
+			_, err = server.MountAzureBlob(context.Background(), test.request)
+			require.NoError(t, err)
+			require.Equal(t, test.binary, binary)
+			require.Equal(t, test.args, args)
+			require.Contains(t, command.Env, "AZURE_STORAGE_ACCOUNT=test")
+			require.Equal(t, originalArgs, test.request.GetArgs(), "handler must not mutate the request")
+		})
+	}
+}
+
+func TestServerMountAzureBlobInvalidArguments(t *testing.T) {
+	tests := []struct {
+		name    string
+		request *mount_azure_blob.MountAzureBlobRequest
+	}{
+		{name: "missing arguments", request: &mount_azure_blob.MountAzureBlobRequest{}},
+		{name: "empty target", request: &mount_azure_blob.MountAzureBlobRequest{Args: []string{""}}},
+		{name: "NUL in argument", request: &mount_azure_blob.MountAzureBlobRequest{Args: []string{"/mnt/target", "--telemetry=app\x00team"}}},
+		{name: "ambiguous formats", request: &mount_azure_blob.MountAzureBlobRequest{Args: []string{"/mnt/target"}, MountArgs: "/mnt/other"}},
+		{name: "invalid structured request cannot fall back", request: &mount_azure_blob.MountAzureBlobRequest{Args: []string{""}, MountArgs: "/mnt/target"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := &MountServer{exec: func(string, ...string) *exec.Cmd {
+				t.Fatal("invalid arguments must not execute a command")
+				return nil
+			}}
+			_, err := server.MountAzureBlob(context.Background(), test.request)
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
 		})
 	}
 }
