@@ -3,9 +3,11 @@ syntax = "proto3";
 option go_package = ".;pb";
 
 message MountAzureBlobRequest {
-	string mountArgs = 1;
+	// Retained for mixed-version upgrades and downgrades. Never reuse field 1.
+	string mountArgs = 1 [deprecated = true];
 	repeated string authEnv = 2;
 	string protocol = 3;
+	repeated string args = 4;
 }
 
 message MountAzureBlobResponse {
@@ -20,7 +22,14 @@ message BlobfuseCapabilitiesResponse {
 	bool distributedCacheSupported = 1;
 }
 
+message MountCapabilitiesRequest {}
+
+message MountCapabilitiesResponse {
+	bool structuredArgsSupported = 1;
+}
+
 service MountService {
 	rpc MountAzureBlob(MountAzureBlobRequest) returns (MountAzureBlobResponse) {};
 	rpc GetBlobfuseCapabilities(BlobfuseCapabilitiesRequest) returns (BlobfuseCapabilitiesResponse) {};
+	rpc GetMountCapabilities(MountCapabilitiesRequest) returns (MountCapabilitiesResponse) {};
 }
