@@ -26,6 +26,8 @@ import (
 
 	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/blob-csi-driver/pkg/blob"
 	mount_azure_blob "sigs.k8s.io/blob-csi-driver/pkg/blobfuse-proxy/pb"
@@ -77,7 +79,22 @@ func NewMountServiceServer() *MountServer {
 func (server *MountServer) MountAzureBlob(_ context.Context,
 	req *mount_azure_blob.MountAzureBlobRequest,
 ) (resp *mount_azure_blob.MountAzureBlobResponse, err error) {
-	args := req.GetMountArgs()
+	if len(req.GetArgs()) > 0 && req.GetMountArgs() != "" {
+		return nil, status.Error(codes.InvalidArgument, "specify either args or legacy mountArgs, not both")
+	}
+	args := append([]string(nil), req.GetArgs()...)
+	if len(args) == 0 && req.GetMountArgs() != "" {
+		klog.V(2).Info("received legacy string mount arguments")
+		args = strings.Split(util.TrimDuplicatedSpace(req.GetMountArgs()), " ")
+	}
+	if len(args) == 0 || args[0] == "" {
+		return nil, status.Error(codes.InvalidArgument, "mount arguments must include a non-empty target")
+	}
+	for _, arg := range args {
+		if strings.ContainsRune(arg, '\x00') {
+			return nil, status.Error(codes.InvalidArgument, "mount arguments must not contain NUL")
+		}
+	}
 	authEnv := req.GetAuthEnv()
 	protocol := req.GetProtocol()
 	klog.V(2).Infof("received mount request: protocol: %s, server default blobfuseVersion: %s, mount args %v \n", protocol, server.blobfuseVersion, args)
@@ -89,26 +106,26 @@ func (server *MountServer) MountAzureBlob(_ context.Context,
 		if protocol == blob.Fuse2 {
 			useV2Reason = fmt.Sprintf("protocol=%s", protocol)
 		}
-		args = "mount " + args
+		if args[0] != "mount" {
+			args = append([]string{"mount"}, args...)
+		}
 		// add this arg for blobfuse2 to solve the issue:
 		// https://github.com/Azure/azure-storage-fuse/issues/1015
-		if !strings.Contains(args, "--ignore-open-flags") {
+		if !hasMountFlag(args, "--ignore-open-flags") {
 			klog.V(2).Infof("append --ignore-open-flags=true to mount args")
-			args = args + " " + "--ignore-open-flags=true"
+			args = append(args, "--ignore-open-flags=true")
 		}
-		if !strings.Contains(args, "--disable-version-check") {
+		if !hasMountFlag(args, "--disable-version-check") {
 			klog.V(2).Infof("append --disable-version-check to mount args")
-			args = args + " " + "--disable-version-check=true"
+			args = append(args, "--disable-version-check=true")
 		}
 		// Adding telemetry tag to know that blob is been mounted through AKS CSI Driver
 		args = addTelemetryTagToArgs(args)
-		args = util.TrimDuplicatedSpace(args)
-		klog.V(2).Infof("mount with blobfuse2 (reason: %s), args: %s", useV2Reason, args)
-		cmd = server.exec("blobfuse2", strings.Split(args, " ")...)
+		klog.V(2).Infof("mount with blobfuse2 (reason: %s), args: %v", useV2Reason, args)
+		cmd = server.exec("blobfuse2", args...)
 	} else {
-		args = util.TrimDuplicatedSpace(args)
-		klog.V(2).Infof("mount with blobfuse (v1), args: %s", args)
-		cmd = server.exec("blobfuse", strings.Split(args, " ")...)
+		klog.V(2).Infof("mount with blobfuse (v1), args: %v", args)
+		cmd = server.exec("blobfuse", args...)
 	}
 
 	cmd.Env = append(os.Environ(), authEnv...)
@@ -127,6 +144,13 @@ func (server *MountServer) MountAzureBlob(_ context.Context,
 		return &result, fmt.Errorf("%w %s", err, result.Output)
 	}
 	return &result, nil
+}
+
+// GetMountCapabilities is independent of the installed BlobFuse binary.
+func (server *MountServer) GetMountCapabilities(_ context.Context,
+	_ *mount_azure_blob.MountCapabilitiesRequest,
+) (*mount_azure_blob.MountCapabilitiesResponse, error) {
+	return &mount_azure_blob.MountCapabilitiesResponse{StructuredArgsSupported: true}, nil
 }
 
 // GetBlobfuseCapabilities reports capabilities exposed by the BlobFuse2 binary
@@ -204,36 +228,33 @@ func getBlobfuseVersion() BlobfuseVersion {
 	return BlobfuseV1
 }
 
-// Adding CSI driver specific telemetry tag if not present to
-// know that blob is been mounted through CSI Driver
-func addTelemetryTagToArgs(args string) string {
-	telemetryTag := telemetryTagPrefix + driverVersion
-	if !strings.Contains(args, "--telemetry") {
-		klog.V(2).Infof("append --telemetry=%s to mount args", telemetryTag)
-		args = args + " " + "--telemetry=" + telemetryTag
-	} else {
-		// If telemetry flag is already present, check for aks tag if not present
-		// then user might have their own telemetry tag append aks tag to it
-		if !strings.Contains(args, telemetryTagPrefix) {
-			argSlice := strings.Fields(args)
-			telemetryIndex := -1
-			for i, arg := range argSlice {
-				if strings.HasPrefix(arg, "--telemetry=") {
-					telemetryIndex = i
-					break
-				}
-			}
-			if telemetryIndex != -1 {
-				// Update the telemetry tag, appending our tag if not present
-				telemetryVal := strings.TrimPrefix(argSlice[telemetryIndex], "--telemetry=")
-				// Avoid duplicating the tag if already present
-				if !strings.Contains(telemetryVal, telemetryTag) {
-					argSlice[telemetryIndex] = "--telemetry=" + telemetryTag + "," + telemetryVal
-					args = strings.Join(argSlice, " ")
-					klog.V(2).Infof("updated --telemetry tag in mount args: %s", args)
-				}
-			}
+func hasMountFlag(args []string, flag string) bool {
+	for _, arg := range args {
+		if arg == flag || strings.HasPrefix(arg, flag+"=") {
+			return true
 		}
 	}
-	return args
+	return false
+}
+
+// Add the CSI tag without splitting or joining user-provided values.
+func addTelemetryTagToArgs(args []string) []string {
+	telemetryTag := telemetryTagPrefix + driverVersion
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--telemetry=") {
+			value := strings.TrimPrefix(arg, "--telemetry=")
+			if !strings.Contains(value, telemetryTagPrefix) {
+				args[i] = "--telemetry=" + telemetryTag + "," + value
+			}
+			return args
+		}
+		if arg == "--telemetry" {
+			if i+1 < len(args) && !strings.Contains(args[i+1], telemetryTagPrefix) {
+				args[i+1] = telemetryTag + "," + args[i+1]
+			}
+			return args
+		}
+	}
+	klog.V(2).Infof("append --telemetry=%s to mount args", telemetryTag)
+	return append(args, "--telemetry="+telemetryTag)
 }
