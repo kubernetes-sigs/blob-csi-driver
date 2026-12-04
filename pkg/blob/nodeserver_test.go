@@ -2001,11 +2001,227 @@ func TestIsDistributedCacheSupportedWithProxy(t *testing.T) {
 	}
 }
 
+func TestBuildBlobfuseMountArgs(t *testing.T) {
+	options := []string{
+		"-o allow_other",
+		"-o gid=1000",
+		"-o attr_timeout=120 -o entry_timeout=120",
+		"--file-cache-timeout-in-seconds=120 --use-attr-cache=true",
+		"-o ro --cache-size-mb=1000",
+		" --log-level\tLOG_DEBUG  ",
+		"--cache-size-mb=1000 ",
+		"-o", "rw",
+		"",
+		"--telemetry=app\u00a0team\vone",
+	}
+	assert.Equal(t, []string{
+		"/mnt/target path",
+		"-o", "allow_other",
+		"-o", "gid=1000",
+		"-o", "attr_timeout=120", "-o", "entry_timeout=120",
+		"--file-cache-timeout-in-seconds=120", "--use-attr-cache=true",
+		"-o", "ro", "--cache-size-mb=1000",
+		"--log-level", "LOG_DEBUG",
+		"--cache-size-mb=1000",
+		"-o", "rw",
+		"--telemetry=app\u00a0team\vone",
+	}, buildBlobfuseMountArgs("/mnt/target path", options))
+}
+
+type negotiatingMountServiceServer struct {
+	mount_azure_blob.UnimplementedMountServiceServer
+	structured    bool
+	capabilityErr error
+	mountErr      error
+	requests      chan *mount_azure_blob.MountAzureBlobRequest
+}
+
+func (s *negotiatingMountServiceServer) GetMountCapabilities(_ context.Context, _ *mount_azure_blob.MountCapabilitiesRequest) (*mount_azure_blob.MountCapabilitiesResponse, error) {
+	if s.capabilityErr != nil {
+		return nil, s.capabilityErr
+	}
+	return &mount_azure_blob.MountCapabilitiesResponse{StructuredArgsSupported: s.structured}, nil
+}
+
+func (s *negotiatingMountServiceServer) MountAzureBlob(_ context.Context, req *mount_azure_blob.MountAzureBlobRequest) (*mount_azure_blob.MountAzureBlobResponse, error) {
+	s.requests <- req
+	return &mount_azure_blob.MountAzureBlobResponse{Output: "mounted"}, s.mountErr
+}
+
+func TestMountBlobfuseWithProxyArgumentCompatibility(t *testing.T) {
+	tests := []struct {
+		name          string
+		oldProxy      bool
+		structured    bool
+		protocol      string
+		args          []string
+		capabilityErr error
+		mountErr      error
+		wantArgs      []string
+		wantLegacy    string
+		wantError     string
+		noMount       bool
+	}{
+		{
+			name:       "new driver and old proxy",
+			oldProxy:   true,
+			protocol:   Fuse2,
+			wantLegacy: "/mnt/target -o allow_other",
+		},
+		{
+			name:       "proxy reports no structured support",
+			wantLegacy: "/mnt/target -o allow_other",
+		},
+		{
+			name:       "new driver and new proxy v1",
+			structured: true,
+			protocol:   Fuse,
+			wantArgs:   []string{"/mnt/target", "-o", "allow_other"},
+		},
+		{
+			name:       "new driver and new proxy v2 preserve values",
+			structured: true,
+			protocol:   Fuse2,
+			args:       []string{"/mnt/target path", "-o", "gid=1000", "--tmp-path=/mnt/cache dir"},
+			wantArgs:   []string{"mount", "/mnt/target path", "-o", "gid=1000", "--tmp-path=/mnt/cache dir"},
+		},
+		{
+			name:       "structured request preserves empty value",
+			structured: true,
+			args:       []string{"/mnt/target", "--telemetry", ""},
+			wantArgs:   []string{"/mnt/target", "--telemetry", ""},
+		},
+		{
+			name:      "old proxy cannot preserve space in value",
+			oldProxy:  true,
+			args:      []string{"/mnt/target", "--tmp-path=/mnt/cache dir"},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:      "old proxy cannot preserve whitespace in target",
+			oldProxy:  true,
+			args:      []string{"/mnt/target path"},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:      "old proxy cannot preserve tab",
+			oldProxy:  true,
+			args:      []string{"/mnt/target", "--telemetry=app\tteam"},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:      "old proxy cannot preserve newline",
+			oldProxy:  true,
+			args:      []string{"/mnt/target", "--telemetry=app\nteam"},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:       "old proxy preserves characters it does not split on",
+			oldProxy:   true,
+			args:       []string{"/mnt/target", "--telemetry=app\u00a0team\vone"},
+			wantLegacy: "/mnt/target --telemetry=app\u00a0team\vone",
+		},
+		{
+			name:      "old proxy cannot preserve empty argument",
+			oldProxy:  true,
+			args:      []string{"/mnt/target", ""},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:      "old proxy rejects NUL",
+			oldProxy:  true,
+			args:      []string{"/mnt/target", "--telemetry=app\x00team"},
+			wantError: "legacy blobfuse proxy cannot preserve mount argument",
+			noMount:   true,
+		},
+		{
+			name:          "capability failure does not downgrade",
+			capabilityErr: status.Error(codes.Unavailable, "probe unavailable"),
+			wantError:     "probe unavailable",
+			noMount:       true,
+		},
+		{
+			name:          "capability cancellation does not downgrade",
+			capabilityErr: status.Error(codes.Canceled, "probe canceled"),
+			wantError:     "probe canceled",
+			noMount:       true,
+		},
+		{
+			name:       "structured mount failure does not retry legacy",
+			structured: true,
+			protocol:   Fuse2,
+			mountErr:   status.Error(codes.Internal, "mount failed"),
+			wantArgs:   []string{"mount", "/mnt/target", "-o", "allow_other"},
+			wantError:  "mount failed",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests := make(chan *mount_azure_blob.MountAzureBlobRequest, 4)
+			server := &negotiatingMountServiceServer{
+				structured:    test.structured,
+				capabilityErr: test.capabilityErr,
+				mountErr:      test.mountErr,
+				requests:      requests,
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			grpcServer := grpc.NewServer()
+			service := mount_azure_blob.MountService_ServiceDesc
+			if test.oldProxy {
+				// Model an old binary whose service has no capability RPC.
+				service.Methods = service.Methods[:1]
+			}
+			grpcServer.RegisterService(&service, server)
+			go func() { _ = grpcServer.Serve(listener) }()
+			defer grpcServer.Stop()
+			defer listener.Close()
+
+			d := NewFakeDriver()
+			d.blobfuseProxyEndpoint = listener.Addr().String()
+			d.blobfuseProxyConnTimeout = 5
+			args := test.args
+			if args == nil {
+				args = []string{"/mnt/target", "-o", "allow_other"}
+			}
+			authEnv := []string{"AZURE_STORAGE_ACCOUNT=test"}
+			output, err := d.mountBlobfuseWithProxy(context.Background(), args, test.protocol, authEnv)
+			if test.wantError != "" {
+				assert.ErrorContains(t, err, test.wantError)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, "mounted", output)
+			}
+			if test.noMount {
+				assert.Empty(t, requests)
+				return
+			}
+			select {
+			case req := <-requests:
+				assert.Equal(t, test.wantArgs, req.GetArgs())
+				assert.Equal(t, test.wantLegacy, req.GetMountArgs())
+				assert.Equal(t, authEnv, req.GetAuthEnv())
+				assert.Equal(t, test.protocol, req.GetProtocol())
+			default:
+				t.Fatal("proxy did not receive a mount request")
+			}
+			assert.Empty(t, requests, "mount must not be retried using another format")
+		})
+	}
+}
+
 func TestMountBlobfuseWithProxy(t *testing.T) {
 	tests := []struct {
 		desc         string
 		setup        func(*testing.T) (*Driver, *grpc.Server, net.Listener)
-		args         string
+		args         []string
 		protocol     string
 		authEnv      []string
 		expectedOut  string
@@ -2043,7 +2259,7 @@ func TestMountBlobfuseWithProxy(t *testing.T) {
 
 				return d, s, lis
 			},
-			args:        "--tmp-path /tmp",
+			args:        []string{"--tmp-path", "/tmp"},
 			protocol:    "fuse",
 			authEnv:     []string{"username=blob", "authkey=blob"},
 			expectedOut: "mock mount successful",
@@ -2084,7 +2300,7 @@ func TestMountBlobfuseWithProxy(t *testing.T) {
 
 				return d, s, lis
 			},
-			args:        "--tmp-path /tmp",
+			args:        []string{"--tmp-path", "/tmp"},
 			protocol:    "fuse",
 			authEnv:     []string{"username=blob", "authkey=blob"},
 			expectedOut: "",
@@ -2105,7 +2321,7 @@ func TestMountBlobfuseWithProxy(t *testing.T) {
 				// No server or listener for this test
 				return d, nil, nil
 			},
-			args:        "--tmp-path /tmp",
+			args:        []string{"--tmp-path", "/tmp"},
 			protocol:    "fuse",
 			authEnv:     []string{"username=blob", "authkey=blob"},
 			expectedOut: "",
@@ -2144,7 +2360,7 @@ func TestMountBlobfuseWithProxy(t *testing.T) {
 // context is cancelled, so we can verify caller-side cancellation is
 // propagated through to the gRPC call.
 type blockingMountServiceServer struct {
-	mount_azure_blob.MountServiceServer
+	mount_azure_blob.UnimplementedMountServiceServer
 	started chan struct{}
 }
 
@@ -2187,7 +2403,7 @@ func TestMountBlobfuseWithProxy_ContextCancellation(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := d.mountBlobfuseWithProxy(ctx, "--tmp-path /tmp", Fuse, []string{"username=blob"})
+		_, err := d.mountBlobfuseWithProxy(ctx, []string{"--tmp-path", "/tmp"}, Fuse, []string{"username=blob"})
 		done <- err
 	}()
 
