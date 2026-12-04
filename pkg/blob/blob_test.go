@@ -104,6 +104,18 @@ func TestNewDriver(t *testing.T) {
 	assert.Equal(t, driver, fakedriver)
 }
 
+func TestNewDriverAppendTimeStampInCacheDir(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			options := DriverOptions{
+				AppendTimeStampInCacheDir: enabled,
+			}
+			driver := NewDriver(&options, nil, &storage.AccountRepo{})
+			assert.Equal(t, enabled, driver.appendTimeStampInCacheDir)
+		})
+	}
+}
+
 func TestRun(t *testing.T) {
 	fakeCredFile := "fake-cred-file.json"
 	fakeCredContent := `{
