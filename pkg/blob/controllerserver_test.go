@@ -1848,8 +1848,8 @@ func TestCopyVolume(t *testing.T) {
 				defer ctrl.Finish()
 
 				m := util.NewMockEXEC(ctrl)
-				listStr := "JobId: ed1c3833-eaff-fe42-71d7-513fb065a9d9\nStart Time: Monday, 07-Aug-23 03:29:54 UTC\nStatus: Completed\nCommand: copy https://{accountName}.file.core.windows.net/{srcFileshare}{SAStoken} https://{accountName}.file.core.windows.net/{dstFileshare}{SAStoken} --recursive --check-length=false"
-				m.EXPECT().RunCommand(gomock.Eq("azcopy jobs list | grep dstContainer -B 3"), gomock.Any()).Return(listStr, nil)
+				listStr := "JobId: ed1c3833-eaff-fe42-71d7-513fb065a9d9\nStart Time: Monday, 07-Aug-23 03:29:54 UTC\nStatus: Completed\nCommand: copy https://{accountName}.file.core.windows.net/{srcFileshare}{SAStoken} https://{accountName}.blob.core.windows.net/dstContainer{SAStoken} --recursive --check-length=false"
+				m.EXPECT().RunCommand("azcopy", []string{"jobs", "list"}, gomock.Any()).Return(listStr, nil)
 
 				d.azcopy.ExecCmd = m
 
@@ -1889,9 +1889,9 @@ func TestCopyVolume(t *testing.T) {
 				defer ctrl.Finish()
 
 				m := util.NewMockEXEC(ctrl)
-				listStr1 := "JobId: ed1c3833-eaff-fe42-71d7-513fb065a9d9\nStart Time: Monday, 07-Aug-23 03:29:54 UTC\nStatus: InProgress\nCommand: copy https://{accountName}.file.core.windows.net/{srcFileshare}{SAStoken} https://{accountName}.file.core.windows.net/{dstFileshare}{SAStoken} --recursive --check-length=false"
-				m.EXPECT().RunCommand(gomock.Eq("azcopy jobs list | grep dstContainer -B 3"), gomock.Any()).Return(listStr1, nil).AnyTimes()
-				m.EXPECT().RunCommand(gomock.Not("azcopy jobs list | grep dstBlobContainer -B 3"), gomock.Any()).Return("Percent Complete (approx): 50.0", nil).AnyTimes()
+				listStr1 := "JobId: ed1c3833-eaff-fe42-71d7-513fb065a9d9\nStart Time: Monday, 07-Aug-23 03:29:54 UTC\nStatus: InProgress\nCommand: copy https://{accountName}.file.core.windows.net/{srcFileshare}{SAStoken} https://{accountName}.blob.core.windows.net/dstContainer{SAStoken} --recursive --check-length=false"
+				m.EXPECT().RunCommand("azcopy", []string{"jobs", "list"}, gomock.Any()).Return(listStr1, nil).AnyTimes()
+				m.EXPECT().RunCommand("azcopy", []string{"jobs", "show", "ed1c3833-eaff-fe42-71d7-513fb065a9d9"}, gomock.Any()).Return("Percent Complete (approx): 50.0", nil).AnyTimes()
 
 				d.azcopy.ExecCmd = m
 				d.waitForAzCopyTimeoutMinutes = 1
@@ -2313,7 +2313,7 @@ func TestCleanupContainerOnFailure(t *testing.T) {
 		azcopyListOutput   string
 		azcopyListErr      error
 		azcopyShowExpected bool   // true when parseAzcopyJobList returns Running with a jobid => `azcopy jobs show` is invoked
-		azcopyShowOutput   string // stdout returned by the mocked `azcopy jobs show <jobid> | grep Percent`
+		azcopyShowOutput   string // stdout returned by the mocked `azcopy jobs show <jobid>`
 		expectDeleteCall   bool
 		deleteContainerErr error // returned by mocked DeleteContainer if it is called
 	}{
@@ -2325,9 +2325,20 @@ func TestCleanupContainerOnFailure(t *testing.T) {
 		{
 			desc:             "auto-generated container + no azcopy job => DeleteBlobContainer called",
 			shouldCleanup:    true,
-			azcopyListOutput: "",
-			azcopyListErr:    fmt.Errorf("exit status 1"), // grep-no-match, filtered inside GetAzcopyJob
+			azcopyListOutput: "\nExisting Jobs \n\n",
 			expectDeleteCall: true,
+		},
+		{
+			desc:             "auto-generated container + only unrelated azcopy job => DeleteBlobContainer called",
+			shouldCleanup:    true,
+			azcopyListOutput: "JobId: other\nStart Time: today\nStatus: InProgress\nCommand: copy src https://dst.blob.core.windows.net/othercontainer\n",
+			expectDeleteCall: true,
+		},
+		{
+			desc:             "auto-generated container + azcopy exit status 1 => cleanup skipped (conservative)",
+			shouldCleanup:    true,
+			azcopyListErr:    fmt.Errorf("exit status 1"),
+			expectDeleteCall: false,
 		},
 		{
 			desc:               "auto-generated container + azcopy job Running => cleanup skipped",
@@ -2371,8 +2382,7 @@ func TestCleanupContainerOnFailure(t *testing.T) {
 		{
 			desc:               "auto-generated container + DeleteBlobContainer errors is swallowed (best-effort)",
 			shouldCleanup:      true,
-			azcopyListOutput:   "",
-			azcopyListErr:      fmt.Errorf("exit status 1"),
+			azcopyListOutput:   "\nExisting Jobs \n\n",
 			expectDeleteCall:   true,
 			deleteContainerErr: fmt.Errorf("transient dataplane error"),
 		},
@@ -2391,18 +2401,17 @@ func TestCleanupContainerOnFailure(t *testing.T) {
 			// actually attempted (shouldCleanup=true).
 			if test.shouldCleanup {
 				execMock := util.NewMockEXEC(ctrl)
-				listCmd := fmt.Sprintf("azcopy jobs list | grep %s -B 3", testContainer)
 				execMock.EXPECT().
-					RunCommand(gomock.Eq(listCmd), gomock.Any()).
+					RunCommand("azcopy", []string{"jobs", "list"}, gomock.Any()).
 					Return(test.azcopyListOutput, test.azcopyListErr).
 					Times(1)
 				// When parseAzcopyJobList returns Running (with a jobid) GetAzcopyJob
-				// makes a follow-up `azcopy jobs show <jobid> | grep Percent` call.
+				// makes a follow-up `azcopy jobs show <jobid>` call.
 				// Completed short-circuits at 100.0% and skips the follow-up; the
 				// no-job / user-container cases never call GetAzcopyJob past list.
 				if test.azcopyShowExpected {
 					execMock.EXPECT().
-						RunCommand(gomock.Not(gomock.Eq(listCmd)), gomock.Any()).
+						RunCommand("azcopy", []string{"jobs", "show", "11111111-2222-3333-4444-555555555555"}, gomock.Any()).
 						Return(test.azcopyShowOutput, nil).
 						Times(1)
 				}
