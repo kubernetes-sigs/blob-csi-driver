@@ -18,3 +18,19 @@ GO-2026-5932
 # Remove when the affected binary uses the fixed dependency.
 CVE-2026-78661
 CVE-2026-97045
+
+# Bundled bfusemon/blobfuse2 (Go 1.26.10) and AzCopy (Go 1.27.4) findings.
+# blobfuse2/AzCopy also report affected golang.org/x/net v0.61.0/v0.62.0.
+# These are accepted dependency-risk exceptions, not claims of remediation.
+# Upgrade or rebuild the affected bundled tools with fixed Go and x/net,
+# then remove these exceptions after rescanning. No expiration is set.
+# Plain IDs apply scan-wide, including any other affected components.
+# CVE-2026-97050 is also reported for blobplugin/blobfuse-proxy built with
+# Go 1.26.12 without jsonv2; that applicability rationale does not exempt
+# AzCopy built with Go 1.27.4. Reassess whenever build settings change.
+CVE-2026-97044
+CVE-2026-97047
+CVE-2026-97048
+CVE-2026-97049
+CVE-2026-97050
+CVE-2026-97053
