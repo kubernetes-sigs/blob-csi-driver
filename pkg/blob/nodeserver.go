@@ -101,6 +101,9 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "NodePublishVolume: %v", err)
 	}
+	if err := d.validateInlineVolumeKeyVaultAccess(context); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "NodePublishVolume: %v", err)
+	}
 
 	serviceAccountTokens := getServiceAccountTokens(secrets, context)
 	if context != nil {
@@ -384,6 +387,9 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 	var err error
 	attrib, err = ValidateVolumeAttributeKeys(attrib)
 	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "NodeStageVolume: %v", err)
+	}
+	if err := d.validateInlineVolumeKeyVaultAccess(attrib); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "NodeStageVolume: %v", err)
 	}
 
