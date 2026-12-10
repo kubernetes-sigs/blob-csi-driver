@@ -1644,6 +1644,120 @@ func TestNodeStageVolume(t *testing.T) {
 			},
 		},
 		{
+			name: "[Error] inline volume with invalid storage account name makes no mount call",
+			testFunc: func(t *testing.T) {
+				for _, protocol := range []string{"nfs", "fuse2"} {
+					for _, account := range []string{"-atnfs", "-aT", "-aN", "-ao", "-a", "a b", "acc.evil"} {
+						t.Run(protocol+"/"+account, func(t *testing.T) {
+							req := &csi.NodeStageVolumeRequest{
+								VolumeId:          "inline-vol",
+								StagingTargetPath: targetTest,
+								VolumeCapability:  &csi.VolumeCapability{AccessMode: &volumeCap},
+								VolumeContext: map[string]string{
+									ephemeralField:        "true",
+									storageAccountField:   account,
+									containerNameField:    "container",
+									mountPermissionsField: "0755",
+									protocolField:         protocol,
+									storageAuthTypeField:  storageAuthTypeMSI,
+								},
+								Secrets: map[string]string{
+									accountKeyField: "fakeKey",
+								},
+							}
+							d := NewFakeDriver()
+							d.cloud.ResourceGroup = "rg"
+							d.enableBlobMockMount = true
+							fm := &fakeMounter{}
+							d.mounter = &mount.SafeFormatAndMount{
+								Interface: fm,
+								Exec:      &testingexec.FakeExec{},
+							}
+
+							_, err := d.NodeStageVolume(context.TODO(), req)
+							if status.Code(err) != codes.InvalidArgument {
+								t.Fatalf("expected codes.InvalidArgument, got: %v", err)
+							}
+							if !strings.Contains(err.Error(), "invalid storage account name") {
+								t.Fatalf("expected invalid storage account name error, got: %v", err)
+							}
+							if len(fm.mountSources) != 0 {
+								t.Fatalf("expected no mount calls, got: %v", fm.mountSources)
+							}
+						})
+					}
+				}
+			},
+		},
+		{
+			name: "inline NFS volume with valid storage account name mounts expected source",
+			testFunc: func(t *testing.T) {
+				for _, account := range []string{"acc", "MyAccount01"} {
+					t.Run(account, func(t *testing.T) {
+						req := &csi.NodeStageVolumeRequest{
+							VolumeId:          "inline-vol",
+							StagingTargetPath: targetTest,
+							VolumeCapability:  &csi.VolumeCapability{AccessMode: &volumeCap},
+							VolumeContext: map[string]string{
+								ephemeralField:        "true",
+								storageAccountField:   account,
+								containerNameField:    "container",
+								mountPermissionsField: "0755",
+								protocolField:         "nfs",
+								storageAuthTypeField:  storageAuthTypeMSI,
+							},
+						}
+						d := NewFakeDriver()
+						d.cloud.ResourceGroup = "rg"
+						d.enableBlobMockMount = true
+						fm := &fakeMounter{}
+						d.mounter = &mount.SafeFormatAndMount{
+							Interface: fm,
+							Exec:      &testingexec.FakeExec{},
+						}
+
+						if _, err := d.NodeStageVolume(context.TODO(), req); err != nil {
+							t.Fatalf("expected success, got: %v", err)
+						}
+						want := []string{fmt.Sprintf("%s.blob.core.windows.net:/%s/container",
+							strings.ToLower(account), account)}
+						if !reflect.DeepEqual(fm.mountSources, want) {
+							t.Fatalf("mount sources: got %v, want %v", fm.mountSources, want)
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "persistent volume does not apply inline storage account name validation",
+			testFunc: func(t *testing.T) {
+				req := &csi.NodeStageVolumeRequest{
+					VolumeId:          "rg#ACC_legacy#container#ns",
+					StagingTargetPath: targetTest,
+					VolumeCapability:  &csi.VolumeCapability{AccessMode: &volumeCap},
+					VolumeContext: map[string]string{
+						mountPermissionsField: "0755",
+						protocolField:         "nfs",
+					},
+				}
+				d := NewFakeDriver()
+				d.cloud.ResourceGroup = "rg"
+				d.enableBlobMockMount = true
+				fm := &fakeMounter{}
+				d.mounter = &mount.SafeFormatAndMount{
+					Interface: fm,
+					Exec:      &testingexec.FakeExec{},
+				}
+
+				if _, err := d.NodeStageVolume(context.TODO(), req); err != nil {
+					t.Fatalf("expected persistent volume behavior unchanged, got: %v", err)
+				}
+				if len(fm.mountSources) != 1 {
+					t.Fatalf("expected one mount call, got: %v", fm.mountSources)
+				}
+			},
+		},
+		{
 			name: "TestKnownVolumeMountGroupBypass",
 			testFunc: func(t *testing.T) {
 				maliciousGroups := []struct {

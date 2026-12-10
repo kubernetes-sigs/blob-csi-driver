@@ -301,3 +301,33 @@ func TestNormalizeInlineVolumeServerRejectsInvalidAzureDNSZoneEndpoints(t *testi
 		t.Fatal("normalizeInlineVolumeServer() accepted a public Azure DNS-zone endpoint for a sovereign cloud")
 	}
 }
+
+func TestValidateInlineStorageAccountName(t *testing.T) {
+	tests := []struct {
+		account string
+		valid   bool
+	}{
+		{"acc", true},
+		{"teststorageaccount", true},
+		{"MyAccount01", true},
+		{"abcdefghijklmnopqrstuvwx", true},
+		{"", true},
+		{"ab", false},
+		{"abcdefghijklmnopqrstuvwxy", false},
+		{"-atnfs", false},
+		{"-aT", false},
+		{"-a", false},
+		{"acc-name", false},
+		{"acc.evil", false},
+		{"acc name", false},
+		{"acc/x", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.account, func(t *testing.T) {
+			err := validateInlineStorageAccountName(tc.account)
+			if (err == nil) != tc.valid {
+				t.Fatalf("account %q: valid=%v, err=%v", tc.account, tc.valid, err)
+			}
+		})
+	}
+}

@@ -193,6 +193,9 @@ var (
 	// rejected before reaching the blobfuse2 args string.
 	containerNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 
+	// storageAccountNameRegex enforces Azure storage account naming rules.
+	storageAccountNameRegex = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+
 	// allowedEphemeralMountOptions is the allowlist of blobfuse2 CLI flags that
 	// may appear in volumeAttributes.mountOptions for an ephemeral inline volume.
 	// Any flag NOT in this map is rejected by SanitizeMountOptions.
@@ -1291,6 +1294,22 @@ func ValidateContainerName(containerName string) error {
 	}
 	if strings.Contains(containerName, "--") {
 		return fmt.Errorf("invalid containerName %q: consecutive hyphens are not allowed", containerName)
+	}
+	return nil
+}
+
+// validateInlineStorageAccountName rejects inline volume account names that do
+// not follow Azure storage account naming rules. The endpoint hostname and NFS
+// mount source are derived from the account name, so a leading "-" could be
+// parsed as a mount option. Matching is case-insensitive, like DNS. An empty
+// name is left to the server validation, which rejects it.
+func validateInlineStorageAccountName(accountName string) error {
+	if accountName == "" {
+		return nil
+	}
+	if !storageAccountNameRegex.MatchString(strings.ToLower(accountName)) {
+		return fmt.Errorf("invalid storage account name %q: must be 3-24 "+
+			"letters or digits", accountName)
 	}
 	return nil
 }

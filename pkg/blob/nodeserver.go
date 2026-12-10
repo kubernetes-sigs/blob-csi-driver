@@ -514,6 +514,9 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 		if err := ValidateContainerName(containerName); err != nil {
 			return nil, status.Errorf(codes.InvalidArgument, "NodeStageVolume: %v", err)
 		}
+		if err := validateInlineStorageAccountName(accountName); err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "NodeStageVolume: %v", err)
+		}
 	}
 
 	if strings.TrimSpace(storageEndpointSuffix) == "" {
