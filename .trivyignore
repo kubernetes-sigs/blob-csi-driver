@@ -34,3 +34,8 @@ CVE-2026-97048
 CVE-2026-97049
 CVE-2026-97050
 CVE-2026-97053
+
+# Embedded blobfuse2: github.com/klauspost/compress v1.19.2; fixed in v1.20.2.
+# zstd denial of service via crafted compressed input (supplied scan finding).
+# Remove after upgrading/rebuilding the affected binary and rescanning.
+CVE-2026-116591
