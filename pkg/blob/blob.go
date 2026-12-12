@@ -615,8 +615,24 @@ func isSASToken(key string) bool {
 	return strings.HasPrefix(key, "?")
 }
 
+func (d *Driver) validateInlineVolumeKeyVaultAccess(attrib map[string]string) error {
+	if d.allowInlineVolumeKeyAccessWithIdentity || !isEphemeralVolume(attrib) {
+		return nil
+	}
+	// Key Vault uses the driver's identity, even when workload identity is selected.
+	for _, field := range []string{keyVaultURLField, keyVaultSecretNameField, keyVaultSecretVersionField} {
+		if getValueInMap(attrib, field) != "" {
+			return fmt.Errorf("%s is not allowed on inline volumes when allowInlineVolumeKeyAccessWithIdentity is false", field)
+		}
+	}
+	return nil
+}
+
 // GetAuthEnv return <accountName, containerName, authEnv, error>
 func (d *Driver) GetAuthEnv(ctx context.Context, volumeID, protocol string, attrib, secrets map[string]string) (string, string, string, string, []string, error) {
+	if err := d.validateInlineVolumeKeyVaultAccess(attrib); err != nil {
+		return "", "", "", "", nil, err
+	}
 	rgName, accountName, containerName, secretNamespace, _, err := GetContainerInfo(volumeID)
 	if err != nil {
 		// ignore volumeID parsing error
