@@ -519,6 +519,43 @@ func TestIsSupportedProtocol(t *testing.T) {
 	}
 }
 
+func TestGetAuthEnvInlineKeyVaultAccess(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		ephemeral   string
+		allow       bool
+		field       string
+		value       string
+		errFragment string
+	}{
+		{name: "inline URL rejected", ephemeral: trueValue, field: "keyVaultURL", value: "invalid://vault", errFragment: "keyvaulturl is not allowed"},
+		{name: "inline secret name rejected", ephemeral: trueValue, field: "KeyVaultSecretName", value: "secret", errFragment: "keyvaultsecretname is not allowed"},
+		{name: "inline secret version rejected", ephemeral: "TRUE", field: "KEYVAULTSECRETVERSION", value: "version", errFragment: "keyvaultsecretversion is not allowed"},
+		{name: "inline without Key Vault", ephemeral: trueValue},
+		{name: "inline empty Key Vault attribute", ephemeral: trueValue, field: "keyVaultURL"},
+		{name: "explicit inline opt-in preserves Key Vault path", ephemeral: trueValue, allow: true, field: "keyVaultURL", value: "invalid://vault", errFragment: "get secret from vaultURL"},
+		{name: "persistent preserves Key Vault path", field: "keyVaultURL", value: "invalid://vault", errFragment: "get secret from vaultURL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := NewFakeDriver()
+			d.allowInlineVolumeKeyAccessWithIdentity = test.allow
+			attrib := map[string]string{ephemeralField: test.ephemeral}
+			if test.field != "" {
+				attrib[test.field] = test.value
+			}
+			_, account, key, _, _, err := d.GetAuthEnv(context.Background(), "rg#account#container", Fuse2, attrib,
+				map[string]string{accountNameField: "account", accountKeyField: "test-key"})
+			if test.errFragment != "" {
+				assert.ErrorContains(t, err, test.errFragment)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, "account", account)
+				assert.Equal(t, "test-key", key)
+			}
+		})
+	}
+}
+
 func TestGetAuthEnv(t *testing.T) {
 	testCases := []struct {
 		name     string
