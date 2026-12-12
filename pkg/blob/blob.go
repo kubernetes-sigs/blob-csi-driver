@@ -193,6 +193,9 @@ var (
 	// rejected before reaching the blobfuse2 args string.
 	containerNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 
+	// storageAccountNameRegex enforces Azure storage account naming rules.
+	storageAccountNameRegex = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+
 	// allowedEphemeralMountOptions is the allowlist of blobfuse2 CLI flags that
 	// may appear in volumeAttributes.mountOptions for an ephemeral inline volume.
 	// Any flag NOT in this map is rejected by SanitizeMountOptions.
@@ -1295,6 +1298,22 @@ func ValidateContainerName(containerName string) error {
 	return nil
 }
 
+// validateInlineStorageAccountName rejects inline volume account names that do
+// not follow Azure storage account naming rules. The endpoint hostname and NFS
+// mount source are derived from the account name, so a leading "-" could be
+// parsed as a mount option. Matching is case-insensitive, like DNS. An empty
+// name is left to the server validation, which rejects it.
+func validateInlineStorageAccountName(accountName string) error {
+	if accountName == "" {
+		return nil
+	}
+	if !storageAccountNameRegex.MatchString(strings.ToLower(accountName)) {
+		return fmt.Errorf("invalid storage account name %q: must be 3-24 "+
+			"letters or digits", accountName)
+	}
+	return nil
+}
+
 // normalizeInlineVolumeServer parses the server and verifies that its hostname
 // belongs to the selected storage account.
 func normalizeInlineVolumeServer(server, accountName, storageEndpointSuffix string) (string, error) {
@@ -1408,8 +1427,10 @@ func parseInlineVolumeServer(server string) (string, error) {
 	if parsed.User != nil {
 		return "", fmt.Errorf("invalid server %q: user information is not allowed", server)
 	}
-	if parsed.Port() != "" {
-		return "", fmt.Errorf("invalid server %q: explicit ports are not allowed", server)
+	// The HTTPS default port is accepted for compatibility and dropped from the
+	// returned hostname.
+	if port := parsed.Port(); port != "" && port != "443" {
+		return "", fmt.Errorf("invalid server %q: only the default HTTPS port 443 is allowed", server)
 	}
 	if parsed.Path != "" && parsed.Path != "/" {
 		return "", fmt.Errorf("invalid server %q: paths are not allowed", server)
