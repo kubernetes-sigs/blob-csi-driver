@@ -202,7 +202,7 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 	return &csi.NodePublishVolumeResponse{}, nil
 }
 
-func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args, protocol string, authEnv []string) (string, error) {
+func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args []string, protocol string, authEnv []string) (string, error) {
 	mc := csiMetrics.NewCSIMetricContext("node_blobfuse_proxy_mount")
 	isOperationSucceeded := false
 	defer func() {
@@ -212,7 +212,7 @@ func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args, protocol stri
 	connectionTimeout := time.Duration(d.blobfuseProxyConnTimeout) * time.Second
 	dialCtx, dialCancel := context.WithTimeout(ctx, connectionTimeout)
 	defer dialCancel()
-	klog.V(2).Infof("start connecting to blobfuse proxy, protocol: %s, args: %s", protocol, args)
+	klog.V(2).Infof("start connecting to blobfuse proxy, protocol: %s, args: %v", protocol, args)
 	conn, err := grpc.DialContext(dialCtx, d.blobfuseProxyEndpoint, grpc.WithInsecure(), grpc.WithBlock())
 	if err != nil {
 		klog.Errorf("failed to connect to blobfuse proxy: %v", err)
@@ -225,12 +225,36 @@ func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args, protocol stri
 	}()
 
 	mountClient := NewMountClient(conn)
-	mountreq := mount_azure_blob.MountAzureBlobRequest{
-		MountArgs: args,
-		Protocol:  protocol,
-		AuthEnv:   authEnv,
+	capabilityCtx, capabilityCancel := context.WithTimeout(ctx, connectionTimeout)
+	capabilities, capabilityErr := mountClient.service.GetMountCapabilities(capabilityCtx, &mount_azure_blob.MountCapabilitiesRequest{})
+	capabilityCancel()
+	if capabilityErr != nil && status.Code(capabilityErr) != codes.Unimplemented {
+		return "", fmt.Errorf("failed to get blobfuse proxy mount capabilities: %w", capabilityErr)
 	}
-	klog.V(2).Infof("begin to mount with blobfuse proxy, protocol: %s, args: %s", protocol, args)
+
+	mountreq := mount_azure_blob.MountAzureBlobRequest{
+		Protocol: protocol,
+		AuthEnv:  authEnv,
+	}
+	argumentFormat := "structured argv"
+	if capabilities.GetStructuredArgsSupported() {
+		mountreq.Args = args
+		if protocol == Fuse2 {
+			mountreq.Args = append([]string{"mount"}, args...)
+		}
+	} else {
+		// Old proxies normalize whitespace and split on spaces. Only use that
+		// format when it can represent every argument without changing it.
+		for i, arg := range args {
+			if arg == "" || strings.ContainsRune(arg, '\x00') || strings.IndexFunc(arg, isLegacyArgSpace) >= 0 {
+				return "", status.Errorf(codes.InvalidArgument, "legacy blobfuse proxy cannot preserve mount argument %d: empty values, NUL and whitespace are not supported", i)
+			}
+		}
+		klog.Warning("blobfuse proxy does not support structured mount arguments; using the legacy string format")
+		mountreq.MountArgs = strings.Join(args, " ")
+		argumentFormat = "legacy string"
+	}
+	klog.V(2).Infof("begin to mount with blobfuse proxy, argument format: %s, protocol: %s, args: %v", argumentFormat, protocol, args)
 	resp, err := mountClient.service.MountAzureBlob(ctx, &mountreq)
 	if err != nil {
 		klog.Error("GRPC call returned with an error:", err)
@@ -239,10 +263,26 @@ func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args, protocol stri
 	if resp != nil {
 		output = resp.GetOutput()
 	}
-	klog.V(2).Infof("mount with blobfuse proxy completed, protocol: %s, args: %s, output: %s, error: %v", protocol, args, output, err)
+	klog.V(2).Infof("mount with blobfuse proxy completed, protocol: %s, args: %v, output: %s, error: %v", protocol, args, output, err)
 
 	isOperationSucceeded = err == nil
 	return output, err
+}
+
+// isLegacyArgSpace matches the whitespace (regexp \s: space, \t, \n, \f, \r)
+// that the legacy string transport collapsed and split on.
+func isLegacyArgSpace(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\f' || r == '\r'
+}
+
+func buildBlobfuseMountArgs(targetPath string, mountOptions []string) []string {
+	args := []string{targetPath}
+	// Tokenize each entry exactly as the legacy transport did, so existing
+	// PV/StorageClass entries such as "-o allow_other -o ro" keep their meaning.
+	for _, opt := range mountOptions {
+		args = append(args, strings.FieldsFunc(opt, isLegacyArgSpace)...)
+	}
+	return args
 }
 
 func (d *Driver) isDistributedCacheSupported(ctx context.Context, protocol string) (bool, error) {
@@ -689,7 +729,7 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 
 	var output string
 	if d.enableBlobfuseProxy {
-		output, err = d.mountBlobfuseWithProxy(ctx, args, protocol, authEnv)
+		output, err = d.mountBlobfuseWithProxy(ctx, buildBlobfuseMountArgs(targetPath, mountOptions), protocol, authEnv)
 	} else {
 		output, err = d.mountBlobfuseInsideDriver(args, protocol, authEnv)
 	}

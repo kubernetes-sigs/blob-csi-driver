@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion7
 type MountServiceClient interface {
 	MountAzureBlob(ctx context.Context, in *MountAzureBlobRequest, opts ...grpc.CallOption) (*MountAzureBlobResponse, error)
 	GetBlobfuseCapabilities(ctx context.Context, in *BlobfuseCapabilitiesRequest, opts ...grpc.CallOption) (*BlobfuseCapabilitiesResponse, error)
+	GetMountCapabilities(ctx context.Context, in *MountCapabilitiesRequest, opts ...grpc.CallOption) (*MountCapabilitiesResponse, error)
 }
 
 type mountServiceClient struct {
@@ -48,12 +49,22 @@ func (c *mountServiceClient) GetBlobfuseCapabilities(ctx context.Context, in *Bl
 	return out, nil
 }
 
+func (c *mountServiceClient) GetMountCapabilities(ctx context.Context, in *MountCapabilitiesRequest, opts ...grpc.CallOption) (*MountCapabilitiesResponse, error) {
+	out := new(MountCapabilitiesResponse)
+	err := c.cc.Invoke(ctx, "/MountService/GetMountCapabilities", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MountServiceServer is the server API for MountService service.
 // All implementations must embed UnimplementedMountServiceServer
 // for forward compatibility
 type MountServiceServer interface {
 	MountAzureBlob(context.Context, *MountAzureBlobRequest) (*MountAzureBlobResponse, error)
 	GetBlobfuseCapabilities(context.Context, *BlobfuseCapabilitiesRequest) (*BlobfuseCapabilitiesResponse, error)
+	GetMountCapabilities(context.Context, *MountCapabilitiesRequest) (*MountCapabilitiesResponse, error)
 	mustEmbedUnimplementedMountServiceServer()
 }
 
@@ -66,6 +77,9 @@ func (UnimplementedMountServiceServer) MountAzureBlob(context.Context, *MountAzu
 }
 func (UnimplementedMountServiceServer) GetBlobfuseCapabilities(context.Context, *BlobfuseCapabilitiesRequest) (*BlobfuseCapabilitiesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetBlobfuseCapabilities not implemented")
+}
+func (UnimplementedMountServiceServer) GetMountCapabilities(context.Context, *MountCapabilitiesRequest) (*MountCapabilitiesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetMountCapabilities not implemented")
 }
 func (UnimplementedMountServiceServer) mustEmbedUnimplementedMountServiceServer() {}
 
@@ -116,6 +130,24 @@ func _MountService_GetBlobfuseCapabilities_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _MountService_GetMountCapabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MountCapabilitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MountServiceServer).GetMountCapabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/MountService/GetMountCapabilities",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MountServiceServer).GetMountCapabilities(ctx, req.(*MountCapabilitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // MountService_ServiceDesc is the grpc.ServiceDesc for MountService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -130,6 +162,10 @@ var MountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBlobfuseCapabilities",
 			Handler:    _MountService_GetBlobfuseCapabilities_Handler,
+		},
+		{
+			MethodName: "GetMountCapabilities",
+			Handler:    _MountService_GetMountCapabilities_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
