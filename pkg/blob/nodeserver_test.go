@@ -49,6 +49,63 @@ const (
 	targetTest = "./target_test"
 )
 
+func TestInlineVolumeKeyVaultAccessDenied(t *testing.T) {
+	volumeCap := &csi.VolumeCapability{
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+	}
+	for _, field := range []string{"keyVaultURL", "KEYVAULTSECRETNAME", "keyVaultSecretVersion"} {
+		for _, auth := range []struct {
+			name        string
+			clientID    string
+			mountWithWI string
+			tokens      string
+		}{
+			{name: "default"},
+			{name: "clientID-without-token", clientID: "test-client"},
+			{name: "clientID-with-token", clientID: "test-client", tokens: "test-token"},
+			{name: "workload-identity-token", mountWithWI: trueValue, tokens: "test-token"},
+		} {
+			for _, operation := range []string{"NodePublishVolume", "NodeStageVolume"} {
+				t.Run(field+"/"+auth.name+"/"+operation, func(t *testing.T) {
+					d := NewFakeDriver()
+					// Rejection must not need either credentials or a mounter.
+					d.cloud = nil
+					d.mounter = nil
+					target := filepath.Join(t.TempDir(), "mount")
+					attrib := map[string]string{
+						ephemeralField:           trueValue,
+						podNamespaceField:        "default",
+						containerNameField:       "test-container",
+						clientIDField:            auth.clientID,
+						mountWithWITokenField:    auth.mountWithWI,
+						serviceAccountTokenField: auth.tokens,
+						field:                    "test-value",
+					}
+					secrets := map[string]string{serviceAccountTokenField: auth.tokens}
+					var err error
+					if operation == "NodePublishVolume" {
+						_, err = d.NodePublishVolume(context.Background(), &csi.NodePublishVolumeRequest{
+							VolumeId: "inline-test", TargetPath: target,
+							VolumeCapability: volumeCap, VolumeContext: attrib, Secrets: secrets,
+						})
+					} else {
+						_, err = d.NodeStageVolume(context.Background(), &csi.NodeStageVolumeRequest{
+							VolumeId: "inline-test", StagingTargetPath: target,
+							VolumeCapability: volumeCap, VolumeContext: attrib, Secrets: secrets,
+						})
+					}
+					assert.Equal(t, codes.InvalidArgument, status.Code(err))
+					assert.EqualError(t, err, fmt.Sprintf(
+						"rpc error: code = InvalidArgument desc = %s: %s is not allowed on inline volumes when allowInlineVolumeKeyAccessWithIdentity is false",
+						operation, strings.ToLower(field)))
+					_, statErr := os.Stat(target)
+					assert.True(t, os.IsNotExist(statErr), "rejection must precede mount-point creation")
+				})
+			}
+		}
+	}
+}
+
 func TestNodeGetInfo(t *testing.T) {
 	d := NewFakeDriver()
 
