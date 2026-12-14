@@ -272,6 +272,15 @@ func TestServerMountAzureBlobArguments(t *testing.T) {
 			args:   []string{"mount", "/mnt/target path", "-o", "gid=1000", telemetry + ",app team", "--ignore-open-flags=false", "--disable-version-check=false"},
 		},
 		{
+			name:    "structured v2 telemetry rewrite preserves Unicode whitespace",
+			version: BlobfuseV2,
+			request: &mount_azure_blob.MountAzureBlobRequest{
+				Args: []string{"mount", "/mnt/target", "--telemetry=app\u00a0team\vone"},
+			},
+			binary: "blobfuse2",
+			args:   []string{"mount", "/mnt/target", telemetry + ",app\u00a0team\vone", "--ignore-open-flags=true", "--disable-version-check=true"},
+		},
+		{
 			name:    "host default v2 adds mount and does not mistake values for flags",
 			version: BlobfuseV2,
 			request: &mount_azure_blob.MountAzureBlobRequest{
