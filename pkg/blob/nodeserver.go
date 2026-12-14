@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	volumehelper "sigs.k8s.io/blob-csi-driver/pkg/util"
 	azcache "sigs.k8s.io/cloud-provider-azure/pkg/cache"
@@ -244,10 +245,10 @@ func (d *Driver) mountBlobfuseWithProxy(ctx context.Context, args []string, prot
 			mountreq.Args = append([]string{"mount"}, args...)
 		}
 	} else {
-		// Old proxies normalize whitespace and split on spaces. Only use that
-		// format when it can represent every argument without changing it.
+		// Old proxies also use strings.Fields when rewriting telemetry, so
+		// reject all Unicode whitespace before falling back to string transport.
 		for i, arg := range args {
-			if arg == "" || strings.ContainsRune(arg, '\x00') || strings.IndexFunc(arg, isLegacyArgSpace) >= 0 {
+			if arg == "" || strings.ContainsRune(arg, '\x00') || strings.IndexFunc(arg, unicode.IsSpace) >= 0 {
 				return "", status.Errorf(codes.InvalidArgument, "legacy blobfuse proxy cannot preserve mount argument %d: empty values, NUL and whitespace are not supported", i)
 			}
 		}
