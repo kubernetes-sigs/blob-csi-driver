@@ -865,6 +865,100 @@ func TestNodeUnpublishVolume(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestInlineKeylessNFSValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		server      string
+		suffix      string
+		errFragment string
+	}{
+		{
+			name:        "option-like server",
+			server:      "--invalid-server",
+			errFragment: "invalid server",
+		},
+		{
+			name:        "untrusted server",
+			server:      "other.example.com",
+			errFragment: "hostname must match storage account",
+		},
+		{
+			name:        "untrusted suffix",
+			suffix:      "example.com",
+			errFragment: "configured Azure cloud",
+		},
+		{
+			name:   "normalized server",
+			server: "https://ACCOUNT.blob.core.windows.net:443/",
+		},
+		{
+			name: "default server",
+		},
+	}
+	for _, operation := range []string{"stage", "publish"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, test := range tests {
+				t.Run(test.name, func(t *testing.T) {
+					t.Setenv("AZURE_ENDPOINT_OVERRIDE", "")
+					target := t.TempDir()
+					volumeContext := map[string]string{
+						ephemeralField:        trueValue,
+						storageAccountField:   "account",
+						containerNameField:    "container",
+						protocolField:         NFS,
+						mountPermissionsField: "0755",
+					}
+					if test.server != "" {
+						volumeContext[serverNameField] = test.server
+					}
+					if test.suffix != "" {
+						volumeContext[storageEndpointSuffixField] = test.suffix
+					}
+					volumeCapability := &csi.VolumeCapability{
+						AccessMode: &csi.VolumeCapability_AccessMode{
+							Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
+						},
+					}
+					d := NewFakeDriver()
+					d.cloud.ResourceGroup = "rg"
+					d.enableAznfsMount = true
+					d.allowInlineVolumeKeyAccessWithIdentity = true
+					fm := &fakeMounter{}
+					d.mounter = &mount.SafeFormatAndMount{
+						Interface: fm,
+						Exec:      &testingexec.FakeExec{},
+					}
+
+					var err error
+					if operation == "publish" {
+						_, err = d.NodePublishVolume(context.Background(), &csi.NodePublishVolumeRequest{
+							VolumeId:         "inline-vol",
+							TargetPath:       target,
+							VolumeCapability: volumeCapability,
+							VolumeContext:    volumeContext,
+						})
+					} else {
+						_, err = d.NodeStageVolume(context.Background(), &csi.NodeStageVolumeRequest{
+							VolumeId:          "inline-vol",
+							StagingTargetPath: target,
+							VolumeCapability:  volumeCapability,
+							VolumeContext:     volumeContext,
+						})
+					}
+					if test.errFragment != "" {
+						assert.Equal(t, codes.InvalidArgument, status.Code(err))
+						assert.ErrorContains(t, err, test.errFragment)
+						assert.Empty(t, fm.mountSources, "invalid inline volume must not reach mount")
+						return
+					}
+					assert.NoError(t, err)
+					assert.Equal(t, []string{"account.blob.core.windows.net:/account/container"}, fm.mountSources)
+				})
+			}
+		})
+	}
+}
+
 func TestNodeStageVolume(t *testing.T) {
 	volumeCap := csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER}
 	testCases := []struct {
