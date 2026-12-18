@@ -1,5 +1,4 @@
 //go:build linux
-// +build linux
 
 /*
 Copyright 2014 The Kubernetes Authors.
@@ -358,7 +357,7 @@ func MakeMountArgsSensitiveWithMountFlags(source, target, fstype string, options
 
 	if len(fstype) > 0 {
 		mountArgs = append(mountArgs, "-t", fstype)
-		mountArgsLogStr += strings.Join(mountArgs, " ")
+		mountArgsLogStr += " -t " + fstype
 	}
 	if len(options) > 0 || len(sensitiveOptions) > 0 {
 		combinedOptions := []string{}
@@ -746,8 +745,8 @@ func parseProcMounts(content []byte) ([]MountPoint, error) {
 		}
 
 		mp := MountPoint{
-			Device: fields[0],
-			Path:   fields[1],
+			Device: unescapeMountPath(fields[0]),
+			Path:   unescapeMountPath(fields[1]),
 			Type:   fields[2],
 			Opts:   strings.Split(fields[3], ","),
 		}
