@@ -1,5 +1,4 @@
 //go:build !windows
-// +build !windows
 
 /*
 Copyright 2019 The Kubernetes Authors.
@@ -41,6 +40,17 @@ const (
 	// How many times to retry for a consistent read of /proc/mounts.
 	maxListTries = 10
 )
+
+// Decode kernel mount table escapes in one pass so literal escape sequences stay intact.
+var mountPathUnescaper = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+func unescapeMountPath(path string) string {
+	// Most mount paths contain no escapes; avoid allocating a copy for each field.
+	if !strings.ContainsRune(path, '\\') {
+		return path
+	}
+	return mountPathUnescaper.Replace(path)
+}
 
 // IsCorruptedMnt return true if err is about corrupted mount point
 func IsCorruptedMnt(err error) bool {
@@ -143,8 +153,8 @@ func ParseMountInfo(filename string) ([]MountInfo, error) {
 			ParentID:     parentID,
 			Major:        major,
 			Minor:        minor,
-			Root:         fields[3],
-			MountPoint:   fields[4],
+			Root:         unescapeMountPath(fields[3]),
+			MountPoint:   unescapeMountPath(fields[4]),
 			MountOptions: splitMountOptions(fields[5]),
 		}
 		// All fields until "-" are "optional fields".
@@ -158,7 +168,7 @@ func ParseMountInfo(filename string) ([]MountInfo, error) {
 			return nil, fmt.Errorf("expect 3 fields in %s, got %d", line, len(fields)-i)
 		}
 		info.FsType = fields[i]
-		info.Source = fields[i+1]
+		info.Source = unescapeMountPath(fields[i+1])
 		info.SuperOptions = splitMountOptions(fields[i+2])
 		infos = append(infos, info)
 	}
@@ -182,7 +192,7 @@ func splitMountOptions(s string) []string {
 // isMountPointMatch returns true if the path in mp is the same as dir.
 // Handles case where mountpoint dir has been renamed due to stale NFS mount.
 func isMountPointMatch(mp MountPoint, dir string) bool {
-	return strings.TrimSuffix(mp.Path, "\\040(deleted)") == dir
+	return mp.Path == dir || strings.TrimSuffix(mp.Path, " (deleted)") == dir
 }
 
 // PathExists returns true if the specified path exists.
