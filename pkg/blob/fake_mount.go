@@ -26,10 +26,13 @@ import (
 type fakeMounter struct {
 	mount.FakeMounter
 	unmountCount int
+	// mountSources records the source of every Mount and MountSensitive call.
+	mountSources []string
 }
 
 // Mount overrides mount.FakeMounter.Mount.
 func (f *fakeMounter) Mount(source string, target string, _ string, _ []string) error {
+	f.mountSources = append(f.mountSources, source)
 	if strings.Contains(source, "error_mount") {
 		return fmt.Errorf("fake Mount: source error")
 	} else if strings.Contains(target, "error_mount") {
@@ -41,6 +44,7 @@ func (f *fakeMounter) Mount(source string, target string, _ string, _ []string) 
 
 // MountSensitive overrides mount.FakeMounter.MountSensitive.
 func (f *fakeMounter) MountSensitive(source string, target string, _ string, _ []string, _ []string) error {
+	f.mountSources = append(f.mountSources, source)
 	if strings.Contains(source, "ut-container") {
 		return fmt.Errorf("fake MountSensitive: source error")
 	} else if strings.Contains(target, "error_mount_sens") {
