@@ -37,7 +37,7 @@ spec:
           effect: "NoSchedule"
       containers:
         - name: csi-provisioner
-          image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-provisioner:v6.4.0
+          image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-provisioner:v6.4.1
           args:
             - "-v=2"
             - "--csi-address=$(ADDRESS)"
@@ -65,7 +65,7 @@ spec:
               drop:
                 - ALL
         - name: liveness-probe
-          image: mcr.microsoft.com/oss/v2/kubernetes-csi/livenessprobe:v2.20.0
+          image: mcr.microsoft.com/oss/v2/kubernetes-csi/livenessprobe:v2.20.1
           args:
             - --csi-address=/csi/csi.sock
             - --probe-timeout=3s
@@ -137,7 +137,7 @@ spec:
               drop:
                 - ALL
         - name: csi-resizer
-          image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-resizer:v2.3.0
+          image: mcr.microsoft.com/oss/v2/kubernetes-csi/csi-resizer:v2.3.1
           args:
             - "-csi-address=$(ADDRESS)"
             - "-v=2"
