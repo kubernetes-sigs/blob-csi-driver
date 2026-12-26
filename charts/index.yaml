@@ -14,7 +14,7 @@ entries:
     appVersion: 1.27.11
     created: "2026-09-21T06:21:48.919166652Z"
     description: Azure Blob Storage CSI driver
-    digest: 297b06c6f84f8b478a63292917ff54da55673d1e14e625078d824d59e5a7a20b
+    digest: 6812a1d7957e7dcb05ef0fc8a475e7107cf9f4c944fefa21e68c6862c829fa9b
     name: blob-csi-driver
     urls:
     - https://raw.githubusercontent.com/kubernetes-sigs/blob-csi-driver/release-1.27/charts/latest/blob-csi-driver-1.27.11.tgz
